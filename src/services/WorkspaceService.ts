@@ -1,19 +1,13 @@
 import type { TranslatorKind } from '../types/TranslatorKind';
-import type { WorkerWorkspaceKind } from '../types/WorkerWorkspaceKind';
 import type { WorkspaceData } from '../interfaces/WorkspaceData';
-import type { WorkspaceWorker } from '../interfaces/WorkspaceWorker';
 import type { WorkspaceJob } from '../interfaces/WorkspaceJob';
-import type { RetryResult } from '../interfaces/RetryResult';
 import { isRecord } from '../util/record';
-import { finishedJob, insertJob } from '../util/workspaceJobs';
 import { taskIdentity } from '../util/taskLinks';
-import { isPipelineWorkspace } from '../util/routes';
-import { SiteAdapter } from './SiteAdapter';
 
 export class WorkspaceService {
     constructor(private readonly storage: Storage) {}
 
-    read(kind: WorkerWorkspaceKind): WorkspaceData {
+    read(kind: TranslatorKind): WorkspaceData {
         const raw = this.storage.getItem(this.key(kind));
         const defaults: WorkspaceData = {
             workers:
@@ -53,133 +47,42 @@ export class WorkspaceService {
         return data as unknown as WorkspaceData;
     }
 
-    async upsertWorkers(
-        kind: WorkerWorkspaceKind,
-        workers: WorkspaceWorker[],
-        signal: AbortSignal,
-    ): Promise<number> {
-        return this.mutate(kind, signal, (data) => {
-            this.assertWorkersStopped(workers.map((worker) => worker.id));
-            for (const worker of workers) {
-                const index = data.workers.findIndex(
-                    (existing) => existing.id === worker.id,
-                );
-                if (index < 0) {
-                    data.workers.push(worker);
-                } else {
-                    data.workers[index] = { ...data.workers[index], ...worker };
-                }
-            }
-            return workers.length;
-        });
-    }
-
-    async removeWorkers(
-        kind: WorkerWorkspaceKind,
-        exclusions: string[],
-        signal: AbortSignal,
-    ): Promise<number> {
-        return this.mutate(kind, signal, (data) => {
-            const before = data.workers.length;
-            this.assertWorkersStopped(
-                data.workers
-                    .filter(
-                        (worker) =>
-                            !exclusions.some((keyword) => worker.id.includes(keyword)),
-                    )
-                    .map((worker) => worker.id),
-            );
-            data.workers = data.workers.filter((worker) =>
-                exclusions.some((keyword) => worker.id.includes(keyword)),
-            );
-            return before - data.workers.length;
-        });
-    }
-
     async addJobs(
         kind: TranslatorKind,
         jobs: WorkspaceJob[],
         signal: AbortSignal,
     ): Promise<WorkspaceJob[]> {
+        const route = location.href;
         return this.mutate(kind, signal, (data) => {
+            if (location.href !== route) throw new Error('頁面已切換');
+            const positions = new Map(
+                data.jobs.map((job, index) => [taskIdentity(job.task), index]),
+            );
             const added: WorkspaceJob[] = [];
             for (const job of jobs) {
                 const entry = { ...job, createAt: Date.now() };
-                if (insertJob(data.jobs, entry)) {
-                    added.push(entry);
+                const key = taskIdentity(job.task);
+                const index = positions.get(key);
+                if (index === undefined) {
+                    positions.set(key, data.jobs.length);
+                    data.jobs.push(entry);
+                } else if (data.jobs[index]?.finishAt !== undefined) {
+                    data.jobs[index] = entry;
+                } else {
+                    continue;
                 }
+                added.push(entry);
             }
             return added;
         });
     }
 
-    unfinishedCount(kind: TranslatorKind): number {
-        return this.read(kind).uncompletedJobs.filter((job) => !finishedJob(job)).length;
-    }
-
-    async retryUnfinishedJobs(
-        kind: TranslatorKind,
-        moveToTop: boolean,
-        signal: AbortSignal,
-    ): Promise<RetryResult> {
-        return this.mutate(kind, signal, (data) => {
-            const records = data.uncompletedJobs.filter((job) => !finishedJob(job));
-            let retried = 0;
-            for (const record of records) {
-                if (
-                    insertJob(data.jobs, {
-                        task: record.task,
-                        description: record.description,
-                        createAt: Date.now(),
-                    })
-                ) {
-                    retried++;
-                }
-            }
-            if (moveToTop) {
-                const tasks = new Set(records.map((job) => taskIdentity(job.task)));
-                data.jobs = [
-                    ...data.jobs.filter((job) => tasks.has(taskIdentity(job.task))),
-                    ...data.jobs.filter((job) => !tasks.has(taskIdentity(job.task))),
-                ];
-            }
-            data.uncompletedJobs = data.uncompletedJobs.filter(finishedJob);
-            return { retried, skipped: records.length - retried };
-        });
-    }
-
-    async refresh(kind: WorkerWorkspaceKind, signal: AbortSignal): Promise<void> {
-        // Notify the current SPA without writing back a potentially stale snapshot.
-        signal.throwIfAborted();
-        const key = this.key(kind);
-        const raw = this.storage.getItem(key);
-        if (raw !== null) {
-            window.dispatchEvent(
-                new StorageEvent('storage', {
-                    key,
-                    newValue: raw,
-                    url: location.href,
-                    storageArea: this.storage,
-                }),
-            );
-        }
-    }
-
-    private key(kind: WorkerWorkspaceKind): string {
+    private key(kind: TranslatorKind): string {
         return `workspace-${kind}`;
     }
 
-    private assertWorkersStopped(ids: string[]): void {
-        if (!isPipelineWorkspace(location.pathname)) return;
-        const running = new Set(new SiteAdapter().runningWorkerIds());
-        const id = ids.find((id) => running.has(id));
-        if (id !== undefined) {
-            throw new Error(`請先停止翻譯器「${id}」後再修改或刪除`);
-        }
-    }
-
     private async mutate<T>(
-        kind: WorkerWorkspaceKind,
+        kind: TranslatorKind,
         signal: AbortSignal,
         change: (data: WorkspaceData) => T,
     ): Promise<T> {

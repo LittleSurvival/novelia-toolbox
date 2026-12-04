@@ -5,11 +5,7 @@ import { delay } from '../util/async';
 export class ApiService {
     constructor(private readonly auth: AuthService) {}
 
-    async getJson(
-        url: string,
-        signal: AbortSignal,
-        authenticated = true,
-    ): Promise<unknown> {
+    async getJson(url: string, signal: AbortSignal): Promise<unknown> {
         const target = new URL(url, location.origin);
         if (target.origin !== location.origin) {
             throw new Error('站點 API 請求必須與目前頁面同源');
@@ -17,7 +13,7 @@ export class ApiService {
         for (let attempt = 0; attempt < 3; attempt++) {
             signal.throwIfAborted();
             try {
-                const token = authenticated ? this.auth.getToken() : null;
+                const token = this.auth.getToken();
                 const response = await fetch(target, {
                     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
                     headers: token ? { Authorization: `Bearer ${token}` } : {},

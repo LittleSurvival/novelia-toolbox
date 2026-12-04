@@ -5,24 +5,12 @@ import { WorkspaceService } from '../../src/services/WorkspaceService';
 import { QueueService } from '../../src/services/QueueService';
 import { SiteAdapter } from '../../src/services/SiteAdapter';
 import { webTask } from '../../src/util/taskLinks';
-import type { QueueOptions } from '../../src/interfaces/QueueOptions';
 
 const signal = () => new AbortController().signal;
 const job = (id: string) => ({
     task: webTask(`/p/${id}`, 0, 10, 'normal'),
     description: id,
 });
-const options: QueueOptions = {
-    webLimit: 20,
-    wenkuLimit: 20,
-    mode: 'normal',
-    split: 'static',
-    jobLimit: 1000,
-    chapterMinimum: 5,
-    parts: 1,
-    authenticated: true,
-    useBrowserCrawler: false,
-};
 const fixture = (id: string) => ({
     providerId: 'p',
     novelId: id,
@@ -89,16 +77,11 @@ describe('authentication and workspace compatibility', () => {
 
     it('preserves unpersisted Sakura defaults and unknown workspace fields', async () => {
         const workspace = new WorkspaceService(localStorage);
-        await workspace.upsertWorkers(
-            'sakura',
-            [{ id: 'QA 1', endpoint: 'https://example.invalid' }],
-            signal(),
-        );
+        await workspace.addJobs('sakura', [job('one')], signal());
         expect(workspace.read('sakura').workers.map((worker) => worker.id)).toEqual([
             '共享',
             '本机',
             'AutoDL',
-            'QA 1',
         ]);
         localStorage.setItem(
             'workspace-gpt',
@@ -111,22 +94,6 @@ describe('authentication and workspace compatibility', () => {
         );
         await workspace.addJobs('gpt', [job('one')], signal());
         expect(workspace.read('gpt').futureField).toBe('retained');
-    });
-
-    it('keeps protected worker names by substring while removing other workers', async () => {
-        const workspace = new WorkspaceService(localStorage);
-        await workspace.upsertWorkers(
-            'gpt',
-            [
-                { id: '共享 1', endpoint: 'x' },
-                { id: 'QA 1', endpoint: 'x' },
-            ],
-            signal(),
-        );
-        expect(await workspace.removeWorkers('gpt', ['共享'], signal())).toBe(1);
-        expect(workspace.read('gpt').workers.map((worker) => worker.id)).toEqual([
-            '共享 1',
-        ]);
     });
 
     it('serializes competing updates and deduplicates each batch', async () => {
@@ -159,43 +126,50 @@ describe('authentication and workspace compatibility', () => {
         expect(workspace.read('gpt').jobs[0]?.finishAt).toBeUndefined();
         expect(workspace.read('gpt').jobs).toHaveLength(2);
     });
-
-    it('bulk retries only unfinished records and moves them ahead of unrelated jobs', async () => {
-        const workspace = new WorkspaceService(localStorage);
-        localStorage.setItem(
-            'workspace-gpt',
-            JSON.stringify({
-                workers: [],
-                jobs: [job('existing')],
-                uncompletedJobs: [
-                    {
-                        ...job('done'),
-                        finishAt: 10,
-                        progress: { finished: 10, total: 10, error: 0 },
-                    },
-                    {
-                        ...job('failed'),
-                        finishAt: 11,
-                        progress: { finished: 3, total: 10, error: 7 },
-                    },
-                ],
-            }),
-        );
-        expect(await workspace.retryUnfinishedJobs('gpt', true, signal())).toEqual({
-            retried: 1,
-            skipped: 0,
-        });
-        const state = workspace.read('gpt');
-        expect(state.jobs.map((item) => item.description)).toEqual([
-            'failed',
-            'existing',
-        ]);
-        expect(state.jobs[0]?.finishAt).toBeUndefined();
-        expect(state.uncompletedJobs.map((item) => item.description)).toEqual(['done']);
-    });
 });
 
 describe('queue API integration', () => {
+    it('reads only distinct Wenku titles in the current result grid and reports partial failures', async () => {
+        history.replaceState(null, '', '/wenku?page=2');
+        document.body.innerHTML =
+            '<div role="region" aria-label="文库小说列表"><div class="grid"><a href="/wenku/b"></a><a href="/wenku/c"></a><a href="/wenku/b"></a></div></div><aside><a href="/wenku/wrong"></a></aside>';
+        const api = new ApiService(new AuthService(localStorage));
+        const read = vi
+            .spyOn(api, 'getJson')
+            .mockResolvedValueOnce({ volumeJp: [{ volumeId: '2' }, { volumeId: '3' }] })
+            .mockRejectedValueOnce(new Error('失敗'));
+        const workspace = new WorkspaceService(localStorage);
+        const result = await new QueueService(api, workspace, new SiteAdapter()).queue(
+            'gpt',
+            'expire',
+            signal(),
+        );
+        expect(read.mock.calls.map(([url]) => url)).toEqual([
+            '/api/wenku/b',
+            '/api/wenku/c',
+        ]);
+        expect(result).toMatchObject({ status: 'partial', added: 2, books: 1 });
+        expect(result.message).toContain('1 本文庫讀取失敗');
+    });
+
+    it('discards pending work when the user switches folders before the API returns', async () => {
+        history.replaceState(null, '', '/favorite/web/a');
+        const api = new ApiService(new AuthService(localStorage));
+        vi.spyOn(api, 'getJson').mockImplementation(async () => {
+            history.pushState(null, '', '/favorite/web/b');
+            return { pageNumber: 1, items: [fixture('old')] };
+        });
+        const workspace = new WorkspaceService(localStorage);
+        await expect(
+            new QueueService(api, workspace, new SiteAdapter()).queue(
+                'gpt',
+                'normal',
+                signal(),
+            ),
+        ).rejects.toThrow('頁面已切換');
+        expect(workspace.read('gpt').jobs).toEqual([]);
+    });
+
     it('continues favorite pagination using pageNumber even when pages are smaller than requested', async () => {
         history.replaceState(
             null,
@@ -213,7 +187,7 @@ describe('queue API integration', () => {
         const workspace = new WorkspaceService(localStorage);
         const result = await new QueueService(api, workspace, new SiteAdapter()).queue(
             'gpt',
-            options,
+            'normal',
             signal(),
         );
         expect(request).toHaveBeenCalledTimes(2);
@@ -233,29 +207,12 @@ describe('queue API integration', () => {
         const workspace = new WorkspaceService(localStorage);
         await new QueueService(api, workspace, new SiteAdapter()).queue(
             'gpt',
-            options,
+            'normal',
             signal(),
         );
         expect(workspace.read('gpt').jobs[0]?.task).toContain(
             'wenku/book/%E5%8D%B7%3F%25%2F1.epub',
         );
         expect(workspace.read('sakura').jobs).toHaveLength(0);
-    });
-
-    it('queues web detail even when old translated-count DOM is absent', async () => {
-        history.replaceState(null, '', '/novel/p/book');
-        const api = new ApiService(new AuthService(localStorage));
-        vi.spyOn(api, 'getJson').mockResolvedValue({
-            titleJp: 'fixture',
-            gpt: 1,
-            toc: [{ titleJp: 'section' }, { chapterId: '1' }, { chapterId: '2' }],
-        });
-        const workspace = new WorkspaceService(localStorage);
-        await new QueueService(api, workspace, new SiteAdapter()).queue(
-            'gpt',
-            options,
-            signal(),
-        );
-        expect(workspace.read('gpt').jobs[0]?.task).toContain('startIndex=0&endIndex=2');
     });
 });

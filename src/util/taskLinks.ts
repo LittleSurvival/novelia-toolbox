@@ -16,7 +16,7 @@ export function wenkuTask(
     mode: TranslateMode,
     useBrowserCrawler = false,
 ): string {
-    return `wenku/${series}/${encodeURIComponent(volume)}?level=${mode}&forceMetadata=false&useBrowserCrawler=${useBrowserCrawler}&startIndex=0&endIndex=65536`;
+    return `wenku/${series}/${encodeURIComponent(volume)}?level=${mode}&forceMetadata=false&useBrowserCrawler=${useBrowserCrawler}&startIndex=0&endIndex=65535`;
 }
 
 export function taskIdentity(task: string): string {
@@ -35,6 +35,14 @@ export function taskIdentity(task: string): string {
         if (name && value && !query.has(name)) {
             query.set(name, value);
         }
+    }
+    // Earlier toolbox releases used 65536 for a full Wenku volume.
+    if (
+        descriptor.startsWith('wenku/') &&
+        query.get('startIndex') === '0' &&
+        query.get('endIndex') === '65536'
+    ) {
+        query.set('endIndex', '65535');
     }
     query.sort();
     return `${descriptor}?${query}`;

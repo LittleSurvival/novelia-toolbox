@@ -13,11 +13,3 @@ export function parseRecord(raw: string | null): Record<string, unknown> | null 
         return null;
     }
 }
-
-export function finiteCount(value: unknown): number {
-    const count = Number(value);
-    if (!Number.isSafeInteger(count) || count < 0) {
-        throw new Error('章節數量格式不正確');
-    }
-    return count;
-}
