@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTR ToolBox
 // @namespace    http://tampermonkey.net/
-// @version      1.1.0
+// @version      1.1.1
 // @author       TheNano
 // @description  ToolBox for Novel Translate bot website
 // @license      MIT
@@ -375,7 +375,7 @@ SOFTWARE.
 			this.workspace = workspace;
 			this.site = site;
 		}
-		async queue(kind, mode, signal) {
+		async queue(kind, mode, signal, useBrowserCrawler = false) {
 			signal.throwIfAborted();
 			const route = new URL(location.href);
 			const page = pageKind(route.pathname);
@@ -404,7 +404,7 @@ SOFTWARE.
 				signal.throwIfAborted();
 				if (web) {
 					jobs.push({
-						task: webTask(id, 0, 65535, mode),
+						task: webTask(id, 0, 65535, mode, useBrowserCrawler),
 						description: title
 					});
 					continue;
@@ -454,6 +454,7 @@ SOFTWARE.
 		}
 	};
 	var modeKey = "ntr-toolbox:mode";
+	var crawlerKey = "ntr-toolbox:browser-crawler";
 	var modes = {
 		normal: "常規",
 		expire: "過期",
@@ -463,7 +464,7 @@ SOFTWARE.
 		novels: "本頁小說",
 		wenkus: "本頁文庫・全卷",
 		wenku: "本文庫・全卷",
-		"favorite-web": "此收藏夾・全部符合篩選的小說",
+		"favorite-web": "",
 		"favorite-wenku": "此收藏夾・全部符合篩選的文庫全卷"
 	};
 	function button(label, click) {
@@ -563,15 +564,21 @@ SOFTWARE.
 			} else if (!this.host) {
 				const page = pageKind(location.pathname);
 				if (!(page in scopes)) return;
-				this.host = this.queueRow(scopes[page]);
+				this.host = this.queueRow(page);
 			}
 			if (this.host.nextElementSibling !== anchor || this.host.parentElement !== anchor.parentElement) anchor.before(this.host);
 		}
-		queueRow(scope) {
+		queueRow(page) {
 			const row = document.createElement("div");
 			row.dataset.ntrRoot = "queue";
-			const label = document.createElement("strong");
-			label.textContent = scope;
+			const controls = document.createElement("div");
+			controls.dataset.ntrQueueControls = "";
+			const scope = scopes[page];
+			if (scope) {
+				const label = document.createElement("strong");
+				label.textContent = scope;
+				controls.append(label);
+			}
 			const group = document.createElement("div");
 			group.setAttribute("role", "group");
 			group.setAttribute("aria-label", "翻譯模式");
@@ -586,6 +593,19 @@ SOFTWARE.
 				option.setAttribute("aria-pressed", String(mode === value));
 				group.append(option);
 			}
+			controls.append(group);
+			let useBrowserCrawler = false;
+			if (page === "novels" || page === "favorite-web") {
+				useBrowserCrawler = localStorage.getItem(crawlerKey) === "true";
+				const crawler = button("瀏覽器爬蟲", () => {
+					useBrowserCrawler = !useBrowserCrawler;
+					localStorage.setItem(crawlerKey, String(useBrowserCrawler));
+					crawler.setAttribute("aria-pressed", String(useBrowserCrawler));
+				});
+				crawler.dataset.ntrBrowserCrawler = "";
+				crawler.setAttribute("aria-pressed", String(useBrowserCrawler));
+				controls.append(crawler);
+			}
 			const status = document.createElement("span");
 			status.setAttribute("role", "status");
 			const actions = document.createElement("div");
@@ -597,7 +617,7 @@ SOFTWARE.
 				row.querySelectorAll("button").forEach((b) => b.disabled = true);
 				status.textContent = "排隊中…";
 				try {
-					const result = await this.queue.queue(kind, mode, signal);
+					const result = await this.queue.queue(kind, mode, signal, useBrowserCrawler);
 					if (!signal.aborted) status.textContent = result.message;
 				} catch (error) {
 					if (!signal.aborted) status.textContent = errorMessage(error);
@@ -607,11 +627,12 @@ SOFTWARE.
 				}
 			};
 			actions.append(button("排隊 GPT", () => void submit("gpt")), button("排隊 Sakura", () => void submit("sakura")));
-			row.append(label, group, actions, status);
+			controls.append(actions);
+			row.append(controls, status);
 			return row;
 		}
 	};
-	_css("[data-ntr-root=retry][aria-checked=true],[data-ntr-root=queue] button[aria-pressed=true]{color:var(--ui-primary,#16845c);background-color:color-mix(in srgb, var(--ui-primary,#16845c) 14%, transparent)}[data-ntr-root=queue]{color:var(--ui-text,inherit);font:inherit;flex-wrap:wrap;align-items:center;gap:.45rem .75rem;margin-block:1rem .5rem;font-size:.875rem;display:flex}[data-ntr-root=queue]>div{flex-wrap:wrap;gap:.2rem;display:inline-flex}[data-ntr-root=queue] strong{font-weight:500}[data-ntr-root=queue] button{background:var(--ui-bg-elevated,#8080801f);color:inherit;font:inherit;cursor:pointer;border:0;border-radius:.375rem;padding:.25rem .6rem}[data-ntr-root=queue] button:enabled:hover{box-shadow:inset 0 0 0 1px}[data-ntr-root=queue] button:disabled{opacity:.55;cursor:wait}[data-ntr-root=queue] [role=status]:not(:empty){color:var(--ui-text-muted,inherit);flex-basis:100%}[data-ntr-root] button:focus-visible,button[data-ntr-root]:focus-visible{outline:2px solid var(--ui-primary,currentColor);outline-offset:2px}");
+	_css("[data-ntr-root=retry][aria-checked=true],[data-ntr-root=queue] button[aria-pressed=true]:not([data-ntr-browser-crawler]){color:var(--ui-primary,#16845c);background-color:color-mix(in srgb, var(--ui-primary,#16845c) 14%, transparent)}[data-ntr-root=queue]{min-inline-size:0;max-inline-size:100%;color:var(--ui-text,inherit);font:inherit;margin-block:1rem .5rem;font-size:.875rem}[data-ntr-queue-controls]{flex-wrap:nowrap;align-items:center;gap:.375rem;padding:.125rem;display:flex;overflow-x:auto}[data-ntr-queue-controls]>div{flex:none;gap:.25rem;display:flex}[data-ntr-root=queue] strong{white-space:nowrap;flex:none;font-weight:500}[data-ntr-root=queue] button{background:var(--ui-bg-elevated,#8080801f);min-block-size:2rem;min-inline-size:2.5rem;color:inherit;font:inherit;white-space:nowrap;cursor:pointer;border:0;border-radius:.375rem;flex:none;padding:.25rem clamp(.35rem,1.5vw,.625rem);line-height:1.25}[data-ntr-root=queue] button:enabled:hover{box-shadow:inset 0 0 0 1px}[data-ntr-root=queue] [data-ntr-browser-crawler][aria-pressed=true]{color:var(--ui-warning,#f0a020);background-color:color-mix(in oklab, currentColor 10%, transparent);box-shadow:inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent)}[data-ntr-root=queue] [data-ntr-browser-crawler][aria-pressed=true]:enabled:hover{background-color:color-mix(in oklab, currentColor 15%, transparent)}[data-ntr-root=queue] button:disabled{opacity:.55;cursor:wait}[data-ntr-root=queue] [role=status]:not(:empty){overflow-wrap:anywhere;color:var(--ui-text-muted,inherit);margin-block-start:.375rem;display:block}[data-ntr-root] button:focus-visible,button[data-ntr-root]:focus-visible{outline:2px solid var(--ui-primary,currentColor);outline-offset:2px}");
 	var runtime = window;
 	if (allowedHost(location.hostname) && !runtime._NTRToolBoxInstance) {
 		const site = new SiteAdapter();
