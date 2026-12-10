@@ -6,12 +6,13 @@ import type { TranslatorKind } from '../types/TranslatorKind';
 import { errorMessage } from '../util/async';
 
 const modeKey = 'ntr-toolbox:mode';
+const crawlerKey = 'ntr-toolbox:browser-crawler';
 const modes = { normal: '常規', expire: '過期', all: '重翻' };
 const scopes = {
     novels: '本頁小說',
     wenkus: '本頁文庫・全卷',
     wenku: '本文庫・全卷',
-    'favorite-web': '此收藏夾・全部符合篩選的小說',
+    'favorite-web': '',
     'favorite-wenku': '此收藏夾・全部符合篩選的文庫全卷',
 };
 function button(label: string, click: () => void) {
@@ -129,7 +130,7 @@ export class ToolboxApp {
         } else if (!this.host) {
             const page = pageKind(location.pathname);
             if (!(page in scopes)) return;
-            this.host = this.queueRow(scopes[page as keyof typeof scopes]);
+            this.host = this.queueRow(page as keyof typeof scopes);
         }
         if (
             this.host.nextElementSibling !== anchor ||
@@ -138,11 +139,17 @@ export class ToolboxApp {
             anchor.before(this.host);
     }
 
-    private queueRow(scope: string) {
+    private queueRow(page: keyof typeof scopes) {
         const row = document.createElement('div');
         row.dataset.ntrRoot = 'queue';
-        const label = document.createElement('strong');
-        label.textContent = scope;
+        const controls = document.createElement('div');
+        controls.dataset.ntrQueueControls = '';
+        const scope = scopes[page];
+        if (scope) {
+            const label = document.createElement('strong');
+            label.textContent = scope;
+            controls.append(label);
+        }
         const group = document.createElement('div');
         group.setAttribute('role', 'group');
         group.setAttribute('aria-label', '翻譯模式');
@@ -158,6 +165,19 @@ export class ToolboxApp {
             });
             option.setAttribute('aria-pressed', String(mode === value));
             group.append(option);
+        }
+        controls.append(group);
+        let useBrowserCrawler = false;
+        if (page === 'novels' || page === 'favorite-web') {
+            useBrowserCrawler = localStorage.getItem(crawlerKey) === 'true';
+            const crawler = button('瀏覽器爬蟲', () => {
+                useBrowserCrawler = !useBrowserCrawler;
+                localStorage.setItem(crawlerKey, String(useBrowserCrawler));
+                crawler.setAttribute('aria-pressed', String(useBrowserCrawler));
+            });
+            crawler.dataset.ntrBrowserCrawler = '';
+            crawler.setAttribute('aria-pressed', String(useBrowserCrawler));
+            controls.append(crawler);
         }
         const status = document.createElement('span');
         status.setAttribute('role', 'status');
@@ -175,7 +195,12 @@ export class ToolboxApp {
             row.querySelectorAll('button').forEach((b) => (b.disabled = true));
             status.textContent = '排隊中…';
             try {
-                const result = await this.queue.queue(kind, mode, signal);
+                const result = await this.queue.queue(
+                    kind,
+                    mode,
+                    signal,
+                    useBrowserCrawler,
+                );
                 if (!signal.aborted) status.textContent = result.message;
             } catch (error) {
                 if (!signal.aborted) status.textContent = errorMessage(error);
@@ -188,7 +213,8 @@ export class ToolboxApp {
             button('排隊 GPT', () => void submit('gpt')),
             button('排隊 Sakura', () => void submit('sakura')),
         );
-        row.append(label, group, actions, status);
+        controls.append(actions);
+        row.append(controls, status);
         return row;
     }
 }

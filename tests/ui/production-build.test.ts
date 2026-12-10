@@ -28,6 +28,10 @@ function open(path: string, html: string) {
     window.eval(script);
 }
 const row = () => document.querySelector<HTMLElement>('[data-ntr-root="queue"]');
+const queueButton = (label: string) =>
+    [...(row()?.querySelectorAll('button') ?? [])].find(
+        (button) => button.textContent === label,
+    );
 const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"]');
 const jobs = (kind: string) =>
     JSON.parse(localStorage.getItem('workspace-' + kind) ?? '{"jobs":[]}').jobs as {
@@ -73,12 +77,26 @@ it('queues only rendered page-two web results and keeps the row above loading an
         '<main role="region" aria-label="网络小说列表"><nav aria-label="分页"></nav><div role="separator" class="mx-0"></div><div class="loading"></div><div class="divide-y"><a href="/novel/p/b">B</a><a href="/novel/p/c">C</a></div></main><aside><a href="/novel/p/wrong">aside</a></aside>',
     );
     expect(row()?.nextElementSibling?.tagName).toBe('NAV');
-    row()!.querySelectorAll('button')[1]!.click();
-    row()!.querySelectorAll('button')[3]!.click();
+    const crawler = queueButton('瀏覽器爬蟲')!;
+    expect(crawler.getAttribute('aria-pressed')).toBe('false');
+    queueButton('過期')!.click();
+    queueButton('排隊 GPT')!.click();
     await vi.waitFor(() => expect(jobs('gpt')).toHaveLength(2));
     expect(jobs('gpt').map((j) => j.task.split('?')[0])).toEqual(['web/p/b', 'web/p/c']);
     expect(jobs('gpt')[0]?.task).toContain('level=expire');
-    row()!.querySelectorAll('button')[3]!.click();
+    expect(jobs('gpt').every((job) => job.task.includes('useBrowserCrawler=false'))).toBe(
+        true,
+    );
+    crawler.click();
+    expect(crawler.getAttribute('aria-pressed')).toBe('true');
+    queueButton('排隊 GPT')!.click();
+    await vi.waitFor(() => expect(jobs('gpt')).toHaveLength(4));
+    expect(
+        jobs('gpt')
+            .slice(2)
+            .every((job) => job.task.includes('useBrowserCrawler=true')),
+    ).toBe(true);
+    queueButton('排隊 GPT')!.click();
     await vi.waitFor(() => expect(row()?.textContent).toContain('跳過 2'));
     history.pushState(null, '', '/novel/p/b');
     document.body.innerHTML = '<main><h1>B</h1></main>';
@@ -92,6 +110,7 @@ it('places Wenku actions between illustrations and glossary and queues every dis
     );
     expect(row()?.previousElementSibling?.id).toBe('gallery');
     expect(row()?.nextElementSibling?.tagName).toBe('SECTION');
+    expect(queueButton('瀏覽器爬蟲')).toBeUndefined();
     vi.stubGlobal(
         'fetch',
         vi.fn().mockResolvedValue(
@@ -107,9 +126,68 @@ it('places Wenku actions between illustrations and glossary and queues every dis
             ),
         ),
     );
-    row()!.querySelectorAll('button')[4]!.click();
+    queueButton('排隊 Sakura')!.click();
     await vi.waitFor(() => expect(jobs('sakura')).toHaveLength(2));
     expect(jobs('gpt')).toHaveLength(0);
+});
+
+it('queues every filtered web favorite for Sakura using the selected crawler', async () => {
+    open(
+        '/favorite/web/custom?query=百合',
+        '<div role="region" aria-label="网络小说收藏列表"><div role="separator" class="mx-0"></div></div>',
+    );
+    const controls = row()!.querySelector<HTMLElement>('[data-ntr-queue-controls]')!;
+    expect(row()!.querySelector('strong')).toBeNull();
+    expect(controls.querySelectorAll('button')).toHaveLength(6);
+    expect(getComputedStyle(controls).flexWrap).toBe('nowrap');
+    const pages: string[] = [];
+    vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: URL) => {
+            expect(url.pathname).toBe('/api/user/favored-web/custom');
+            expect(url.searchParams.get('query')).toBe('百合');
+            const page = url.searchParams.get('page')!;
+            pages.push(page);
+            return new Response(
+                JSON.stringify({
+                    pageNumber: 2,
+                    items: [{ providerId: 'p', novelId: page, titleZh: '小說' }],
+                }),
+            );
+        }),
+    );
+    queueButton('瀏覽器爬蟲')!.click();
+    queueButton('排隊 Sakura')!.click();
+    await vi.waitFor(() => expect(jobs('sakura')).toHaveLength(2));
+    expect(pages).toEqual(['0', '1']);
+    expect(jobs('sakura').map((job) => job.task)).toEqual([
+        expect.stringMatching(/^web\/p\/0\?.*useBrowserCrawler=true/),
+        expect.stringMatching(/^web\/p\/1\?.*useBrowserCrawler=true/),
+    ]);
+    expect(jobs('gpt')).toHaveLength(0);
+});
+
+it('restores the crawler selection across reloads and web queue pages', () => {
+    const novelList =
+        '<main role="region" aria-label="网络小说列表"><nav aria-label="分页"></nav></main>';
+    const favorites =
+        '<main role="region" aria-label="网络小说收藏列表"><nav aria-label="分页"></nav></main>';
+    const reopen = (path: string, html: string) => {
+        runtime._NoveliaToolBoxApp?.dispose();
+        delete runtime._NTRToolBoxInstance;
+        open(path, html);
+    };
+
+    open('/novel', novelList);
+    queueButton('瀏覽器爬蟲')!.click();
+    reopen('/favorite/web/custom', favorites);
+    const enabled = queueButton('瀏覽器爬蟲')!;
+    expect(enabled.getAttribute('aria-pressed')).toBe('true');
+    expect(enabled.hasAttribute('data-ntr-browser-crawler')).toBe(true);
+
+    enabled.click();
+    reopen('/novel', novelList);
+    expect(queueButton('瀏覽器爬蟲')!.getAttribute('aria-pressed')).toBe('false');
 });
 
 it('queues all pages of the current Wenku folder once and preserves its selected sort', async () => {
@@ -138,7 +216,7 @@ it('queues all pages of the current Wenku folder once and preserves its selected
             );
         }),
     );
-    row()!.querySelectorAll('button')[3]!.click();
+    queueButton('排隊 GPT')!.click();
     await vi.waitFor(() => expect(jobs('gpt')).toHaveLength(4));
     expect(pages).toEqual(['0', '1']);
 });

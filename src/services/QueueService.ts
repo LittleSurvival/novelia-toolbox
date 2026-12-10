@@ -24,6 +24,7 @@ export class QueueService {
         kind: TranslatorKind,
         mode: TranslateMode,
         signal: AbortSignal,
+        useBrowserCrawler = false,
     ): Promise<RunResult> {
         signal.throwIfAborted();
         const route = new URL(location.href);
@@ -53,7 +54,10 @@ export class QueueService {
         for (const [id, title] of books) {
             signal.throwIfAborted();
             if (web) {
-                jobs.push({ task: webTask(id, 0, 65535, mode), description: title });
+                jobs.push({
+                    task: webTask(id, 0, 65535, mode, useBrowserCrawler),
+                    description: title,
+                });
                 continue;
             }
             try {
