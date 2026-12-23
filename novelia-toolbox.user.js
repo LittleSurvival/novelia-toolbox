@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTR ToolBox
 // @namespace    http://tampermonkey.net/
-// @version      1.1.1
+// @version      1.1.2
 // @author       TheNano
 // @description  ToolBox for Novel Translate bot website
 // @license      MIT
@@ -301,8 +301,11 @@ SOFTWARE.
 			if (!(page in listLabels)) return null;
 			return document.querySelector(`[role="region"][aria-label="${listLabels[page]}"]`);
 		}
+		workspaceTitle(heading) {
+			return [...document.querySelectorAll("main h2")].find((node) => node.textContent?.trim() === heading);
+		}
 		workspaceAction(heading, action) {
-			return [...document.querySelectorAll("main h2")].find((node) => node.textContent?.trim() === heading)?.parentElement?.querySelector(`button[aria-label="${action}"]`) ?? null;
+			return this.workspaceTitle(heading)?.parentElement?.querySelector(`button[aria-label="${action}"]`) ?? null;
 		}
 		toolboxAnchor() {
 			const page = pageKind(location.pathname);
@@ -322,8 +325,21 @@ SOFTWARE.
 			}
 			return books;
 		}
-		pipelineTranslating() {
-			return !!document.querySelector(".task-card .task-progress-shimmer") || [...document.querySelectorAll(".task-card .text-info")].some((el) => el.textContent?.trim() === "处理中") || [...document.querySelectorAll(".task-card [role=\"progressbar\"]")].some((el) => /处理中\s*[1-9]\d*\s*章/.test(el.getAttribute("aria-valuetext") ?? ""));
+		taskCounts() {
+			const cards = document.querySelectorAll("main .task-card");
+			const counts = {
+				done: 0,
+				active: 0,
+				failed: 0,
+				total: cards.length
+			};
+			for (const card of cards) {
+				const progress = card.querySelector("[role=\"progressbar\"]")?.getAttribute("aria-valuetext") ?? "";
+				if (/处理中\s*[1-9]\d*\s*章/.test(progress) || card.querySelector(".task-progress-shimmer") || card.querySelector(".text-info")?.textContent?.trim() === "处理中") counts.active++;
+				else if (/失败\s*[1-9]\d*\s*章/.test(progress) || card.querySelector("[aria-label=\"重试失败\"]")) counts.failed++;
+				else if (card.querySelector(".text-success")?.textContent?.trim() === "已完成") counts.done++;
+			}
+			return counts;
 		}
 		favoriteWebQuery(search, page, limit) {
 			const params = listQuery(search, page, limit);
@@ -478,10 +494,12 @@ SOFTWARE.
 		site;
 		queue;
 		host;
+		summary;
+		translating = false;
 		route = "";
 		controller = new AbortController();
 		timer;
-		observer = new MutationObserver(() => this.sync());
+		observer = new MutationObserver(() => this.sync(false));
 		attempts = 0;
 		nextRetry = 0;
 		constructor(site, queue) {
@@ -506,6 +524,7 @@ SOFTWARE.
 			document.removeEventListener("click", this.onStop, true);
 			this.controller.abort();
 			this.host?.remove();
+			this.summary?.remove();
 		}
 		onStop = (event) => {
 			const kind = workspaceKind(location.pathname);
@@ -525,28 +544,86 @@ SOFTWARE.
 			const kind = workspaceKind(location.pathname);
 			if (!kind || !this.host?.isConnected || localStorage.getItem(this.retryKey(kind)) !== "true" || Date.now() < this.nextRetry) return;
 			const retry = this.site.workspaceAction("任务队列", "重试失败");
-			if (!retry || retry.disabled || this.site.pipelineTranslating()) return;
+			if (!retry || retry.disabled || this.translating) return;
 			this.nextRetry = Date.now() + Math.min(6e4, 2e3 * 2 ** this.attempts);
 			this.attempts++;
 			retry.click();
 			if (this.attempts >= 99) this.setRetry(kind, false);
 		}
-		sync() {
+		syncSummary() {
+			const title = this.site.workspaceTitle("任务队列");
+			if (!title) {
+				this.summary?.remove();
+				return;
+			}
+			const counts = this.site.taskCounts();
+			this.translating = counts.active > 0;
+			if (!this.summary) {
+				this.summary = document.createElement("div");
+				this.summary.dataset.ntrRoot = "summary";
+				this.summary.setAttribute("role", "status");
+				this.summary.className = "text-muted tabular-nums";
+				for (const [label, color] of [
+					["已完成", "text-success"],
+					["翻译中", "text-info"],
+					["失败", "text-error"],
+					["总共", "text-default"]
+				]) {
+					const item = document.createElement("span");
+					const value = document.createElement("b");
+					value.className = color;
+					item.append(label, value);
+					this.summary.append(item);
+				}
+				const progress = document.createElement("div");
+				progress.setAttribute("aria-hidden", "true");
+				for (const color of [
+					"bg-success",
+					"bg-info",
+					"bg-error"
+				]) {
+					const segment = document.createElement("i");
+					segment.className = color;
+					progress.append(segment);
+				}
+				this.summary.append(progress);
+			}
+			const values = [
+				counts.done,
+				counts.active,
+				counts.failed,
+				counts.total
+			];
+			const progress = this.summary.lastElementChild;
+			progress.hidden = !counts.total;
+			progress.toggleAttribute("data-active", this.translating);
+			progress.querySelectorAll("i").forEach((segment, i) => {
+				segment.style.width = (values[i] ?? 0) * 100 / (counts.total || 1) + "%";
+			});
+			this.summary.querySelectorAll("b").forEach((node, i) => {
+				const value = String(values[i]);
+				if (node.textContent !== value) node.textContent = value;
+			});
+			if (title.nextElementSibling !== this.summary) title.after(this.summary);
+		}
+		sync(refreshCounts = true) {
 			if (location.href !== this.route) {
 				this.controller.abort();
 				this.controller = new AbortController();
 				this.host?.remove();
 				this.host = void 0;
+				this.summary?.remove();
 				this.route = location.href;
 				this.attempts = 0;
 				this.nextRetry = Date.now() + 1e3;
 			}
+			const kind = workspaceKind(location.pathname);
+			if (kind && (refreshCounts || !this.summary?.isConnected)) this.syncSummary();
 			const anchor = this.site.toolboxAnchor();
 			if (!anchor?.parentElement) {
 				this.host?.remove();
 				return;
 			}
-			const kind = workspaceKind(location.pathname);
 			if (kind) {
 				const enabled = localStorage.getItem(this.retryKey(kind)) === "true";
 				if (!this.host) {
@@ -632,7 +709,7 @@ SOFTWARE.
 			return row;
 		}
 	};
-	_css("[data-ntr-root=retry][aria-checked=true],[data-ntr-root=queue] button[aria-pressed=true]:not([data-ntr-browser-crawler]){color:var(--ui-primary,#16845c);background-color:color-mix(in srgb, var(--ui-primary,#16845c) 14%, transparent)}[data-ntr-root=queue]{min-inline-size:0;max-inline-size:100%;color:var(--ui-text,inherit);font:inherit;margin-block:1rem .5rem;font-size:.875rem}[data-ntr-queue-controls]{flex-wrap:nowrap;align-items:center;gap:.375rem;padding:.125rem;display:flex;overflow-x:auto}[data-ntr-queue-controls]>div{flex:none;gap:.25rem;display:flex}[data-ntr-root=queue] strong{white-space:nowrap;flex:none;font-weight:500}[data-ntr-root=queue] button{background:var(--ui-bg-elevated,#8080801f);min-block-size:2rem;min-inline-size:2.5rem;color:inherit;font:inherit;white-space:nowrap;cursor:pointer;border:0;border-radius:.375rem;flex:none;padding:.25rem clamp(.35rem,1.5vw,.625rem);line-height:1.25}[data-ntr-root=queue] button:enabled:hover{box-shadow:inset 0 0 0 1px}[data-ntr-root=queue] [data-ntr-browser-crawler][aria-pressed=true]{color:var(--ui-warning,#f0a020);background-color:color-mix(in oklab, currentColor 10%, transparent);box-shadow:inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent)}[data-ntr-root=queue] [data-ntr-browser-crawler][aria-pressed=true]:enabled:hover{background-color:color-mix(in oklab, currentColor 15%, transparent)}[data-ntr-root=queue] button:disabled{opacity:.55;cursor:wait}[data-ntr-root=queue] [role=status]:not(:empty){overflow-wrap:anywhere;color:var(--ui-text-muted,inherit);margin-block-start:.375rem;display:block}[data-ntr-root] button:focus-visible,button[data-ntr-root]:focus-visible{outline:2px solid var(--ui-primary,currentColor);outline-offset:2px}");
+	_css("[data-ntr-root=retry][aria-checked=true],[data-ntr-root=queue] button[aria-pressed=true]:not([data-ntr-browser-crawler]){color:var(--ui-primary,#16845c);background-color:color-mix(in srgb, var(--ui-primary,#16845c) 14%, transparent)}[data-ntr-root=queue]{min-inline-size:0;max-inline-size:100%;color:var(--ui-text,inherit);font:inherit;margin-block:1rem .5rem;font-size:.875rem}[data-ntr-queue-controls]{flex-wrap:nowrap;align-items:center;gap:.375rem;padding:.125rem;display:flex;overflow-x:auto}[data-ntr-queue-controls]>div{flex:none;gap:.25rem;display:flex}[data-ntr-root=queue] strong{white-space:nowrap;flex:none;font-weight:500}[data-ntr-root=queue] button{background:var(--ui-bg-elevated,#8080801f);min-block-size:2rem;min-inline-size:2.5rem;color:inherit;font:inherit;white-space:nowrap;cursor:pointer;border:0;border-radius:.375rem;flex:none;padding:.25rem clamp(.35rem,1.5vw,.625rem);line-height:1.25}[data-ntr-root=queue] button:enabled:hover{box-shadow:inset 0 0 0 1px}[data-ntr-root=queue] [data-ntr-browser-crawler][aria-pressed=true]{color:var(--ui-warning,#f0a020);background-color:color-mix(in oklab, currentColor 10%, transparent);box-shadow:inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent)}[data-ntr-root=queue] [data-ntr-browser-crawler][aria-pressed=true]:enabled:hover{background-color:color-mix(in oklab, currentColor 15%, transparent)}[data-ntr-root=queue] button:disabled{opacity:.55;cursor:wait}[data-ntr-root=queue] [role=status]:not(:empty){overflow-wrap:anywhere;color:var(--ui-text-muted,inherit);margin-block-start:.375rem;display:block}[data-ntr-root] button:focus-visible,button[data-ntr-root]:focus-visible{outline:2px solid var(--ui-primary,currentColor);outline-offset:2px}[data-ntr-root=summary]{flex-wrap:wrap;row-gap:.25rem;margin-inline-end:auto;font-size:.8125rem;line-height:1.25rem;display:flex}[data-ntr-root=summary] span{white-space:nowrap}[data-ntr-root=summary] span+span{margin-inline-start:.875rem}[data-ntr-root=summary] b{margin-inline-start:.3em;font-weight:600}@media (max-width:768px){[data-ntr-root=summary]{flex-basis:100%;order:1}}[data-ntr-root=summary]>div:not([hidden]){background:var(--color-divider,#80808033);border-radius:2px;flex-basis:100%;height:4px;display:flex;position:relative;overflow:hidden}@media (prefers-reduced-motion:no-preference){[data-ntr-root=summary] i{transition:width .25s}[data-ntr-root=summary] [data-active]:after{content:\"\";background:linear-gradient(90deg,#0000,#ffffffa6,#0000);animation:1.6s linear infinite ntr-queue-flow;position:absolute;inset:0}}@keyframes ntr-queue-flow{0%{transform:translate(-100%)}to{transform:translate(100%)}}");
 	var runtime = window;
 	if (allowedHost(location.hostname) && !runtime._NTRToolBoxInstance) {
 		const site = new SiteAdapter();
