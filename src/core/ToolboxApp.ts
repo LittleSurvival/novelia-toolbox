@@ -25,10 +25,12 @@ function button(label: string, click: () => void) {
 
 export class ToolboxApp {
     private host?: HTMLElement;
+    private summary?: HTMLElement;
+    private translating = false;
     private route = '';
     private controller = new AbortController();
     private timer?: ReturnType<typeof setInterval>;
-    private observer = new MutationObserver(() => this.sync());
+    private observer = new MutationObserver(() => this.sync(false));
     private attempts = 0;
     private nextRetry = 0;
 
@@ -53,6 +55,7 @@ export class ToolboxApp {
         document.removeEventListener('click', this.onStop, true);
         this.controller.abort();
         this.host?.remove();
+        this.summary?.remove();
     }
 
     private onStop = (event: MouseEvent) => {
@@ -83,29 +86,80 @@ export class ToolboxApp {
         )
             return;
         const retry = this.site.workspaceAction('任务队列', '重试失败');
-        if (!retry || retry.disabled || this.site.pipelineTranslating()) return;
+        if (!retry || retry.disabled || this.translating) return;
         this.nextRetry = Date.now() + Math.min(60000, 2000 * 2 ** this.attempts);
         this.attempts++;
         retry.click();
         if (this.attempts >= 99) this.setRetry(kind, false);
     }
 
-    private sync() {
+    private syncSummary() {
+        const title = this.site.workspaceTitle('任务队列');
+        if (!title) {
+            this.summary?.remove();
+            return;
+        }
+        const counts = this.site.taskCounts();
+        this.translating = counts.active > 0;
+        if (!this.summary) {
+            this.summary = document.createElement('div');
+            this.summary.dataset.ntrRoot = 'summary';
+            this.summary.setAttribute('role', 'status');
+            this.summary.className = 'text-muted tabular-nums';
+            for (const [label, color] of [
+                ['已完成', 'text-success'],
+                ['翻译中', 'text-info'],
+                ['失败', 'text-error'],
+                ['总共', 'text-default'],
+            ] as const) {
+                const item = document.createElement('span');
+                const value = document.createElement('b');
+                value.className = color;
+                item.append(label, value);
+                this.summary.append(item);
+            }
+            const progress = document.createElement('div');
+            progress.setAttribute('aria-hidden', 'true');
+            for (const color of ['bg-success', 'bg-info', 'bg-error']) {
+                const segment = document.createElement('i');
+                segment.className = color;
+                progress.append(segment);
+            }
+            this.summary.append(progress);
+        }
+        const values = [counts.done, counts.active, counts.failed, counts.total];
+        const progress = this.summary.lastElementChild as HTMLElement;
+        progress.hidden = !counts.total;
+        progress.toggleAttribute('data-active', this.translating);
+        progress.querySelectorAll('i').forEach((segment, i) => {
+            segment.style.width = ((values[i] ?? 0) * 100) / (counts.total || 1) + '%';
+        });
+        this.summary.querySelectorAll('b').forEach((node, i) => {
+            const value = String(values[i]);
+            if (node.textContent !== value) node.textContent = value;
+        });
+        if (title.nextElementSibling !== this.summary) title.after(this.summary);
+    }
+
+    private sync(refreshCounts = true) {
         if (location.href !== this.route) {
             this.controller.abort();
             this.controller = new AbortController();
             this.host?.remove();
             this.host = undefined;
+            this.summary?.remove();
             this.route = location.href;
             this.attempts = 0;
             this.nextRetry = Date.now() + 1000;
         }
+        const kind = workspaceKind(location.pathname);
+        // Chapter updates can trigger many mutations between timer ticks.
+        if (kind && (refreshCounts || !this.summary?.isConnected)) this.syncSummary();
         const anchor = this.site.toolboxAnchor();
         if (!anchor?.parentElement) {
             this.host?.remove();
             return;
         }
-        const kind = workspaceKind(location.pathname);
         if (kind) {
             const enabled = localStorage.getItem(this.retryKey(kind)) === 'true';
             if (!this.host) {

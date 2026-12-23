@@ -40,6 +40,48 @@ const jobs = (kind: string) =>
 const workers =
     '<main><div><h2>翻译器</h2><div><button aria-label="全部停止">停</button><button aria-label="添加" class="native-xs">添加</button></div></div><div><h2>任务队列</h2><div><button aria-label="重试失败"></button></div></div><div class="task-card"><span class="text-info">处理中</span></div></main>';
 
+it.each(['gpt', 'sakura'])(
+    'counts %s tasks once across progress changes and removal',
+    async (kind) => {
+        vi.useFakeTimers();
+        open(
+            '/workspace/' + kind + '-pipeline',
+            workers.replace(
+                '</main>',
+                `
+        <div class="task-card"><span class="text-success">已完成</span></div>
+        <div class="task-card"><span class="text-success">已完成</span>
+            <div role="progressbar" aria-valuetext="处理中 0 章，失败 2 章"></div>
+        </div>
+        <div class="task-card">等待中</div></main>`,
+            ),
+        );
+        const summary = () =>
+            document.querySelector('[data-ntr-root="summary"]')?.textContent;
+        expect(summary()).toBe('已完成1翻译中1失败1总共4');
+        const progress = document.querySelector<HTMLElement>(
+            '[data-ntr-root="summary"] [data-active]',
+        )!;
+        expect([...progress.querySelectorAll('i')].map((i) => i.style.width)).toEqual([
+            '25%',
+            '25%',
+            '25%',
+        ]);
+        const bar = document.querySelector('[role="progressbar"]')!;
+        bar.setAttribute('aria-valuetext', '处理中 1 章，失败 2 章');
+        await vi.advanceTimersByTimeAsync(500);
+        expect(summary()).toBe('已完成1翻译中2失败0总共4');
+        document.querySelectorAll('.task-card').forEach((card) => card.remove());
+        await vi.advanceTimersByTimeAsync(500);
+        expect(summary()).toBe('已完成0翻译中0失败0总共0');
+        expect(progress.hidden).toBe(true);
+        expect(progress.hasAttribute('data-active')).toBe(false);
+        history.replaceState(null, '', '/');
+        await vi.advanceTimersByTimeAsync(500);
+        expect(summary()).toBeUndefined();
+    },
+);
+
 it('places a native-sized persistent switch before Add and obeys Stop All, activity and backoff', async () => {
     vi.useFakeTimers();
     open('/workspace/gpt-pipeline', workers);

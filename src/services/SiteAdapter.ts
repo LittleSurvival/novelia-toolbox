@@ -18,10 +18,14 @@ export class SiteAdapter {
         );
     }
 
-    workspaceAction(heading: string, action: string) {
-        const title = [...document.querySelectorAll('main h2')].find(
+    workspaceTitle(heading: string) {
+        return [...document.querySelectorAll('main h2')].find(
             (node) => node.textContent?.trim() === heading,
         );
+    }
+
+    workspaceAction(heading: string, action: string) {
+        const title = this.workspaceTitle(heading);
         return (
             title?.parentElement?.querySelector<HTMLButtonElement>(
                 `button[aria-label="${action}"]`,
@@ -68,16 +72,32 @@ export class SiteAdapter {
         return books;
     }
 
-    pipelineTranslating() {
-        return (
-            !!document.querySelector('.task-card .task-progress-shimmer') ||
-            [...document.querySelectorAll('.task-card .text-info')].some(
-                (el) => el.textContent?.trim() === '处理中',
-            ) ||
-            [...document.querySelectorAll('.task-card [role="progressbar"]')].some((el) =>
-                /处理中\s*[1-9]\d*\s*章/.test(el.getAttribute('aria-valuetext') ?? ''),
+    taskCounts() {
+        const cards = document.querySelectorAll('main .task-card');
+        const counts = { done: 0, active: 0, failed: 0, total: cards.length };
+        for (const card of cards) {
+            const progress =
+                card
+                    .querySelector('[role="progressbar"]')
+                    ?.getAttribute('aria-valuetext') ?? '';
+            if (
+                /处理中\s*[1-9]\d*\s*章/.test(progress) ||
+                card.querySelector('.task-progress-shimmer') ||
+                card.querySelector('.text-info')?.textContent?.trim() === '处理中'
             )
-        );
+                counts.active++;
+            // Novelia also marks tasks containing failed chapters as completed.
+            else if (
+                /失败\s*[1-9]\d*\s*章/.test(progress) ||
+                card.querySelector('[aria-label="重试失败"]')
+            )
+                counts.failed++;
+            else if (
+                card.querySelector('.text-success')?.textContent?.trim() === '已完成'
+            )
+                counts.done++;
+        }
+        return counts;
     }
 
     favoriteWebQuery(search: string, page: number, limit: number): URLSearchParams {
